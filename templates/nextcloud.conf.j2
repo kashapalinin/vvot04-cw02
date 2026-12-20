@@ -1,0 +1,27 @@
+<VirtualHost *:80>
+    ServerName {{ nextcloud_domain }}
+    ServerAlias {{ inventory_hostname }}
+    DocumentRoot {{ nc_root }}
+    DirectoryIndex index.php
+
+    <Directory "{{ nc_root }}/">
+        Require all granted
+        AllowOverride All
+        Options FollowSymLinks
+        <IfModule mod_dav.c>
+            Dav off
+        </IfModule>
+    </Directory>
+
+    <FilesMatch "\.php$">
+        SetHandler application/x-httpd-php
+    </FilesMatch>
+
+    Alias /.well-known "{{ nc_root }}/.well-known"
+    RewriteEngine On
+    RewriteRule ^/\.well-known/(?:carddav|caldav)/?$ /remote.php/dav/ [R=301,L]
+    RewriteRule ^/\.well-known/(webfinger|nodeinfo)/?$ /index.php/.well-known/$1 [R=301,L]
+
+    ErrorLog ${APACHE_LOG_DIR}/nextcloud-error.log
+    CustomLog ${APACHE_LOG_DIR}/nextcloud-access.log combined
+</VirtualHost>

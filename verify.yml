@@ -1,0 +1,79 @@
+---
+- name: Проверить установку Nextcloud без изменения конфигурации
+  hosts: nextcloud
+  become: true
+  gather_facts: false
+  vars:
+    admin_password: "{{ lookup('ansible.builtin.env', 'NC_ADMIN_PASSWORD') }}"
+  tasks:
+    - name: Проверить код Nextcloud и отдельный каталог данных
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /var/www/nextcloud
+        - /var/www/nextcloud-data
+      register: directory
+      failed_when: not directory.stat.isdir or directory.stat.pw_name != 'www-data'
+
+    - name: Прочитать активный виртуальный хост
+      ansible.builtin.slurp:
+        src: /etc/apache2/sites-enabled/nextcloud.conf
+      register: vhost
+
+    - name: Показать настройки Apache
+      ansible.builtin.debug:
+        msg: "{{ (vhost.content | b64decode).splitlines() }}"
+
+    - name: Проверить версию PostgreSQL, владельца базы и наличие администратора
+      community.postgresql.postgresql_query:
+        login_db: nextcloud
+        query: |
+          SELECT current_setting('server_version') AS version,
+                 datname AS database, pg_get_userbyid(datdba) AS owner,
+                 (SELECT count(*) FROM pg_tables WHERE schemaname = 'public') AS tables,
+                 EXISTS (SELECT 1 FROM oc_users WHERE uid = 'admin') AS has_admin
+          FROM pg_database WHERE datname = current_database()
+      become_user: postgres
+      register: database
+
+    - name: Показать сведения о базе nextcloud
+      ansible.builtin.debug:
+        var: database.query_result
+
+    - name: Проверить результат SQL-запроса
+      ansible.builtin.assert:
+        that:
+          - database.query_result[0].version is match('^16\.')
+          - database.query_result[0].owner == 'nextcloud'
+          - database.query_result[0].tables > 0
+          - database.query_result[0].has_admin
+
+    - name: Проверить состояние Nextcloud для IP и доменного имени
+      ansible.builtin.uri:
+        url: http://127.0.0.1/status.php
+        headers:
+          Host: "{{ item }}"
+        use_proxy: false
+      loop:
+        - "{{ inventory_hostname }}"
+        - "{{ nextcloud_domain }}"
+      register: status
+      failed_when: >-
+        status.status != 200 or not status.json.installed or status.json.maintenance
+        or status.json.versionstring != '30.0.17'
+
+    - name: Проверить вход admin через API Nextcloud на самой ВМ
+      ansible.builtin.uri:
+        url: http://127.0.0.1/ocs/v2.php/cloud/user?format=json
+        headers:
+          Host: "{{ nextcloud_domain }}"
+          OCS-APIRequest: "true"
+        url_username: admin
+        url_password: "{{ admin_password }}"
+        force_basic_auth: true
+        use_proxy: false
+        follow_redirects: none
+      register: account
+      failed_when: account.status != 200 or account.json.ocs.data.id != 'admin'
+      when: admin_password | length > 0
+      no_log: true
